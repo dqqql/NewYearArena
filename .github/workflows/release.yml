@@ -1,0 +1,101 @@
+name: Auto Release
+
+on:
+  push:
+    branches: [ main, feature/add-new-year-arena ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+
+    - name: Determine update type
+      id: determine_update
+      shell: bash
+      run: |
+        COMMIT_MSG="${{ github.event.head_commit.message }}"
+        if echo "$COMMIT_MSG" | grep -q -i "major\|breaking\|大版本"; then
+          echo "bump_type=major" >> $GITHUB_OUTPUT
+          echo "update_type=大版本更新" >> $GITHUB_OUTPUT
+        elif echo "$COMMIT_MSG" | grep -q -i "minor\|feature\|小版本\|新增"; then
+          echo "bump_type=minor" >> $GITHUB_OUTPUT
+          echo "update_type=小版本更新" >> $GITHUB_OUTPUT
+        else
+          echo "bump_type=patch" >> $GITHUB_OUTPUT
+          echo "update_type=补丁更新" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Run release script (dry run first)
+      id: release_dry
+      working-directory: ./
+      run: |
+        python pack_release.py --bump ${{ steps.determine_update.outputs.bump_type }} --dry-run --output-current || true
+
+    - name: Run release script
+      id: release
+      working-directory: ./
+      run: |
+        python pack_release.py --bump ${{ steps.determine_update.outputs.bump_type }} --output-current
+
+    - name: Get version from changelog
+      id: get_version
+      shell: bash
+      run: |
+        if [ -d "changelog" ]; then
+          LATEST_CHANGELOG=$(ls -t changelog/ | head -1)
+          if [[ "$LATEST_CHANGELOG" =~ v?([0-9]+)\.([0-9]+) ]]; then
+            VERSION="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+            echo "version=$VERSION" >> $GITHUB_OUTPUT
+          else
+            echo "version=v2.1" >> $GITHUB_OUTPUT
+          fi
+        else
+          echo "version=v2.1" >> $GITHUB_OUTPUT
+        fi
+
+    - name: List files for debug
+      run: |
+        ls -la .
+        ls -la 2>/dev/null || true
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-files
+        path: |
+          ./*斗兽场-v*
+          ./*.zip
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v2
+      if: startsWith(github.ref, 'refs/heads/main')
+      with:
+        tag_name: ${{ steps.get_version.outputs.version }}
+        name: Release ${{ steps.get_version.outputs.version }} (${{ steps.determine_update.outputs.update_type }})
+        body: |
+          ## ${{ steps.get_version.outputs.version }} 更新内容
+          
+          **更新类型**: ${{ steps.determine_update.outputs.update_type }}
+          
+          ### 提交信息
+          ${{ github.event.head_commit.message }}
+          
+          ### 包含内容
+          - index.html（工具本体）
+          - 规则书.html
+          - lib/ 目录（运行时依赖）
+        files: |
+          ./*斗兽场-v*/*.html
+          ./*斗兽场-v*/lib/
+          ./*.zip
